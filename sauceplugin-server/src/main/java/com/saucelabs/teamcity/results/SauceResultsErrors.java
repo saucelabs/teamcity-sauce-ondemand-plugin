@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
  */
 public final class SauceResultsErrors {
 
+    static final String MISSING_CREDENTIALS = "Add your Sauce Labs username and access key in the Sauce Labs build feature.";
     static final String CREDENTIALS_REJECTED = "Sauce Labs didn't accept the username and access key. Check them in the Sauce Labs build feature.";
     static final String NO_ACCESS = "Your Sauce Labs account doesn't have access to these results.";
     static final String NOT_FOUND = "These Sauce Labs results are no longer available.";

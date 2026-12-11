@@ -138,7 +138,7 @@ public class SauceBuildResultsTab extends BuildTab {
         String username = provider.getUsername();
         String accessKey = provider.getAccessKey();
         if (username == null || username.trim().isEmpty() || accessKey == null || accessKey.trim().isEmpty()) {
-            throw SauceResultsException.error("Add your Sauce Labs username and access key in the Sauce Labs build feature.");
+            throw SauceResultsException.error(SauceResultsErrors.MISSING_CREDENTIALS);
         }
         DataCenter dataCenter = provider.getSauceRESTDataCenter();
         String buildNumber = build.getBuildTypeExternalId() + build.getBuildNumber();
@@ -186,15 +186,10 @@ public class SauceBuildResultsTab extends BuildTab {
      * @return
      */
     private SBuildFeatureDescriptor getSauceBuildFeature(SBuild build) {
-        Collection<SBuildFeatureDescriptor> features = build.getBuildType().getBuildFeatures();
-        if (features.isEmpty()) return null;
-        for (SBuildFeatureDescriptor feature : features) {
-            if (feature.getType().equals(Constants.BUILD_FEATURE_TYPE)) {
-                return feature;
-            }
-
-        }
-        return null;
+        // The build's own copy of the feature has its parameters resolved, as the agent saw them.
+        // The build configuration's copy holds the raw text, e.g. "%env.SAUCE_ACCESS_KEY%".
+        Collection<SBuildFeatureDescriptor> features = build.getBuildFeaturesOfType(Constants.BUILD_FEATURE_TYPE);
+        return features.isEmpty() ? null : features.iterator().next();
     }
 
     /**

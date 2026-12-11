@@ -17,14 +17,16 @@ import org.testng.annotations.Test;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import static com.saucelabs.teamcity.TeamCityStubs.stub;
 
 /**
  * Fills the Sauce Labs Results tab's model for a build, with a local HTTP server standing in for the Sauce API
@@ -38,8 +40,18 @@ public class SauceBuildResultsTabTest {
     private static final String JOBS_IN_BUILD = "{\"jobs\":[{\"id\":\"job-1\"}]}";
     private static final String JOB = "{\"id\":\"job-1\",\"name\":\"login test\",\"passed\":true}";
 
+    // The only account the fake Sauce API accepts, like the real one rejecting any other username and access key
+    private static final String SAUCE_AUTHORIZATION = "Basic "
+            + Base64.getEncoder().encodeToString("sauce-user:fake-access-key".getBytes(StandardCharsets.UTF_8));
+
     private HttpServer server;
+    private String agentName;
+    // The Sauce build feature's settings for this build, as TeamCity resolves them (what the agent gets)
     private Map<String, String> featureParameters;
+    // The same settings as typed in the build configuration, %parameter% references unresolved; null if no references
+    private Map<String, String> configuredFeatureParameters;
+    // Whether the build ran with the Sauce build feature (the build configuration always has it)
+    private boolean buildRanWithSauceFeature;
 
     // What the fake Sauce API answers for each of the three calls the tab makes
     private int buildsStatus;
@@ -51,6 +63,9 @@ public class SauceBuildResultsTabTest {
 
     @BeforeMethod
     public void beforeEach() throws IOException {
+        agentName = "Default Agent";
+        configuredFeatureParameters = null;
+        buildRanWithSauceFeature = true;
         featureParameters = new HashMap<String, String>();
         featureParameters.put(Constants.SAUCE_USER_ID_KEY, "sauce-user");
         featureParameters.put(Constants.SAUCE_PLUGIN_ACCESS_KEY, "fake-access-key");
@@ -86,15 +101,44 @@ public class SauceBuildResultsTabTest {
     }
 
     @Test
+    public void testUsesTheCredentialsTeamCityResolvedForTheBuild() {
+        // INT-760: one Sauce account per agent. The build configuration holds references that only resolve per
+        // build (the access key from each agent's environment); sent as typed, Sauce rejects them.
+        agentName = "sauce-user";
+        configuredFeatureParameters = new HashMap<String, String>(featureParameters);
+        configuredFeatureParameters.put(Constants.SAUCE_USER_ID_KEY, "%teamcity.agent.name%");
+        configuredFeatureParameters.put(Constants.SAUCE_PLUGIN_ACCESS_KEY, "%env.SAUCE_ACCESS_KEY%");
+
+        Map<String, Object> model = fillModel();
+        Assert.assertNull(model.get("sauceError"));
+        List<?> jobs = (List<?>) model.get("jobs");
+        Assert.assertEquals(jobs.size(), 1);
+        Assert.assertEquals(((JobInformation) jobs.get(0)).getJobId(), "job-1");
+    }
+
+    @Test
+    public void testShowsErrorWhenUsernameIsMissing() {
+        // TeamCity doesn't save empty fields, so a blank Sauce User is missing from the parameters
+        featureParameters.remove(Constants.SAUCE_USER_ID_KEY);
+        assertError(fillModel(), SauceResultsErrors.MISSING_CREDENTIALS);
+    }
+
+    @Test
     public void testShowsErrorWhenUsernameIsEmpty() {
         featureParameters.put(Constants.SAUCE_USER_ID_KEY, "");
-        assertError(fillModel(), "Add your Sauce Labs username and access key in the Sauce Labs build feature.");
+        assertError(fillModel(), SauceResultsErrors.MISSING_CREDENTIALS);
+    }
+
+    @Test
+    public void testShowsErrorWhenAccessKeyIsMissing() {
+        featureParameters.remove(Constants.SAUCE_PLUGIN_ACCESS_KEY);
+        assertError(fillModel(), SauceResultsErrors.MISSING_CREDENTIALS);
     }
 
     @Test
     public void testShowsErrorWhenAccessKeyIsEmpty() {
         featureParameters.put(Constants.SAUCE_PLUGIN_ACCESS_KEY, "");
-        assertError(fillModel(), "Add your Sauce Labs username and access key in the Sauce Labs build feature.");
+        assertError(fillModel(), SauceResultsErrors.MISSING_CREDENTIALS);
     }
 
     @Test
@@ -161,8 +205,29 @@ public class SauceBuildResultsTabTest {
 
     @Test
     public void testShowsGenericErrorOnUnexpectedFailure() {
-        featureParameters.remove(Constants.SAUCE_USER_ID_KEY);
+        // A response the tab can't make sense of
+        buildsBody = "{}";
         assertError(fillModel(), SauceResultsErrors.UNEXPECTED);
+    }
+
+    @Test
+    public void testIsShownForABuildThatRanWithTheSauceFeature() {
+        Assert.assertTrue(newTab().isAvailableFor(build()));
+    }
+
+    @Test
+    public void testIsHiddenForABuildThatRanWithoutTheSauceFeature() {
+        // The feature was added to the build configuration after this build ran
+        buildRanWithSauceFeature = false;
+        Assert.assertFalse(newTab().isAvailableFor(build()));
+    }
+
+    @Test
+    public void testIsHiddenWhenTheBuildRanWithSauceResultsDisabled() {
+        // Results were disabled when this build ran, and enabled again in the build configuration since
+        configuredFeatureParameters = new HashMap<String, String>(featureParameters);
+        featureParameters.put(Constants.DISABLE_RESULTS_KEY, "true");
+        Assert.assertFalse(newTab().isAvailableFor(build()));
     }
 
     private Map<String, Object> fillModel() {
@@ -199,6 +264,9 @@ public class SauceBuildResultsTabTest {
             status = jobStatus;
             body = jobBody;
         }
+        if (!SAUCE_AUTHORIZATION.equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            status = 401;
+        }
         byte[] bytes = (status == 200 ? body : "{\"message\":\"error\"}").getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
@@ -213,42 +281,24 @@ public class SauceBuildResultsTabTest {
     }
 
     private SBuild build() {
-        Map<String, Object> feature = new HashMap<String, Object>();
-        feature.put("getType", Constants.BUILD_FEATURE_TYPE);
-        feature.put("getParameters", featureParameters);
-
+        Map<String, Object> configured = new HashMap<String, Object>();
+        configured.put("getType", Constants.BUILD_FEATURE_TYPE);
+        configured.put("getParameters", configuredFeatureParameters != null ? configuredFeatureParameters : featureParameters);
         Map<String, Object> buildType = new HashMap<String, Object>();
-        buildType.put("getBuildFeatures", Collections.singletonList(stub(SBuildFeatureDescriptor.class, feature)));
+        buildType.put("getBuildFeatures", Collections.singletonList(stub(SBuildFeatureDescriptor.class, configured)));
+
+        Map<String, Object> resolved = new HashMap<String, Object>();
+        resolved.put("getType", Constants.BUILD_FEATURE_TYPE);
+        resolved.put("getParameters", featureParameters);
 
         Map<String, Object> build = new HashMap<String, Object>();
         build.put("getBuildType", stub(SBuildType.class, buildType));
-        build.put("getAgentName", "Default Agent");
+        build.put("getBuildFeaturesOfType", buildRanWithSauceFeature
+                ? Collections.singletonList(stub(SBuildFeatureDescriptor.class, resolved))
+                : Collections.emptyList());
+        build.put("getAgentName", agentName);
         build.put("getBuildTypeExternalId", "Project_Build");
         build.put("getBuildNumber", "1");
         return stub(SBuild.class, build);
-    }
-
-    /**
-     * A stand-in for a TeamCity interface: returns the given answers by method name, other interfaces' stand-ins
-     * for methods returning an interface, and null/0/false otherwise.
-     */
-    @SuppressWarnings("unchecked")
-    private static <T> T stub(Class<T> type, Map<String, ?> answers) {
-        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> {
-            if (answers.containsKey(method.getName())) {
-                return answers.get(method.getName());
-            }
-            Class<?> returnType = method.getReturnType();
-            if (returnType.isInterface()) {
-                return stub(returnType, Collections.emptyMap());
-            }
-            if (returnType == boolean.class) {
-                return false;
-            }
-            if (returnType.isPrimitive() && returnType != void.class) {
-                return returnType == long.class ? 0L : returnType == double.class ? 0d : returnType == float.class ? 0f : 0;
-            }
-            return null;
-        });
     }
 }

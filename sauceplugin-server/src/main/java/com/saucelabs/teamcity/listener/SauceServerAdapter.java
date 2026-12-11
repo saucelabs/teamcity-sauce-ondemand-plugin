@@ -7,6 +7,7 @@ import com.saucelabs.saucerest.model.jobs.UpdateJobParameter;
 import com.saucelabs.teamcity.Constants;
 import com.saucelabs.teamcity.ParametersProvider;
 import com.saucelabs.teamcity.UserAgentInterceptor;
+import jetbrains.buildServer.log.Loggers;
 import jetbrains.buildServer.serverSide.BuildServerAdapter;
 import jetbrains.buildServer.serverSide.SBuildFeatureDescriptor;
 import jetbrains.buildServer.serverSide.SBuildServer;
@@ -77,7 +78,9 @@ public class SauceServerAdapter extends BuildServerAdapter {
      */
     private void storeBuildNumberInSauce(SRunningBuild build, String sessionId) {
         String agentName = build.getAgentName();
-        Collection<SBuildFeatureDescriptor> features = build.getBuildType().getBuildFeatures();
+        // The build's own copy of the feature has its parameters resolved, as the agent saw them.
+        // The build configuration's copy holds the raw text, e.g. "%env.SAUCE_ACCESS_KEY%".
+        Collection<SBuildFeatureDescriptor> features = build.getBuildFeaturesOfType(Constants.BUILD_FEATURE_TYPE);
         if (features.isEmpty()) return;
         for (SBuildFeatureDescriptor feature : features) {
             if (feature.getType().equals(Constants.BUILD_FEATURE_TYPE)) {
@@ -101,8 +104,12 @@ public class SauceServerAdapter extends BuildServerAdapter {
                     }
 
                     sauceREST.getJobsEndpoint().updateJob(sessionId, parameters.build());
-                } catch (IOException e) {
-                    logger.error("Failed to parse JSON for session id: " + sessionId + " user: " + getUsername(feature, agentName), e);
+                } catch (IOException | RuntimeException e) {
+                    // Carry on with the build's other jobs. Loggers.SERVER writes to teamcity-server.log; this
+                    // plugin's own logger doesn't.
+                    Loggers.SERVER.warn("Sauce Labs plugin: couldn't update Sauce job " + sessionId
+                            + " for user " + getUsername(feature, agentName) + ": " + e);
+                    Loggers.SERVER.debug(e);
                 }
             }
         }
