@@ -26,6 +26,14 @@ class ParametersProviderTest {
     }
 
     @Test
+    public void testGetUsernameWhenNotSet() {
+        // TeamCity doesn't save empty fields, so a blank Sauce User is missing from the parameters
+        parametersMap.remove(Constants.SAUCE_USER_ID_KEY);
+        ParametersProvider provider = new ParametersProvider(parametersMap, agentName);
+        Assertions.assertNull(provider.getUsername());
+    }
+
+    @Test
     public void testGetAgentUsernameWhenTeamcityAgentNamePropertySet() {
         parametersMap.put(Constants.SAUCE_USER_ID_KEY, ParametersProvider.TEAMCITY_AGENT_NAME);
         ParametersProvider provider = new ParametersProvider(parametersMap, agentName);

@@ -18,7 +18,7 @@ public class ParametersProvider {
 
     public String getUsername() {
         String username = this.parameters.get(Constants.SAUCE_USER_ID_KEY);
-        if (username.equals(TEAMCITY_AGENT_NAME)) {
+        if (TEAMCITY_AGENT_NAME.equals(username)) {
             username = this.agentName;
         }
         return username;
